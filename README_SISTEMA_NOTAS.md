@@ -30,14 +30,34 @@ Esta branch implementa o **Sistema de Notas Acadêmico** acoplado diretamente a 
 
 ### Como Executar:
 
-Basta rodar o script no terminal:
+#### No Windows:
+Basta dar **duplo clique** no arquivo ou executar no Prompt de Comando (CMD) / PowerShell:
+```cmd
+iniciar_sistema_notas.bat
+```
+*(Ele compila automaticamente usando GCC/MinGW ou MSVC, inicializa o servidor de hardware e abre o navegador na interface gráfica).*
+
+#### No Linux:
+Execute no terminal:
 ```bash
-./iniciar_opcao2.sh
+./iniciar_sistema_notas.sh
 ```
 
-Ou manualmente:
-```bash
-gcc -O2 sistema_notas_backend.c -o sistema_notas_backend -lpthread
-./sistema_notas_backend
-```
-E abrir no navegador: `http://localhost:8080` (ou janela nativa com `google-chrome-stable --app="http://localhost:8080"`).
+#### Compilação Manual (opcional):
+- **Linux (GCC):**
+  ```bash
+  gcc -O2 sistema_notas_backend.c -o sistema_notas_backend -lpthread
+  ./sistema_notas_backend
+  ```
+- **Windows (MinGW GCC):**
+  ```cmd
+  gcc -O2 sistema_notas_backend.c -o sistema_notas_backend.exe -lws2_32
+  sistema_notas_backend.exe
+  ```
+- **Windows (MSVC):**
+  ```cmd
+  cl /O2 sistema_notas_backend.c /link ws2_32.lib
+  sistema_notas_backend.exe
+  ```
+
+E acesse no navegador: `http://localhost:8080`
