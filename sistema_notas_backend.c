@@ -19,13 +19,36 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
-#include <unistd.h>
-#include <pthread.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <sys/stat.h>
+
+#ifdef _WIN32
+    #define WIN32_LEAN_AND_MEAN
+    #include <windows.h>
+    #include <winsock2.h>
+    #include <ws2tcpip.h>
+    #include <process.h>
+    #pragma comment(lib, "ws2_32.lib")
+    typedef int socklen_t;
+    typedef SOCKET socket_t;
+    #define CLOSE_SOCKET(s) closesocket(s)
+    #define INVALID_SOCK_CHECK(s) ((s) == INVALID_SOCKET)
+    typedef CRITICAL_SECTION mutex_t;
+    #define MUTEX_INIT(m) InitializeCriticalSection(&(m))
+    #define MUTEX_LOCK(m) EnterCriticalSection(&(m))
+    #define MUTEX_UNLOCK(m) LeaveCriticalSection(&(m))
+#else
+    #include <unistd.h>
+    #include <pthread.h>
+    #include <sys/socket.h>
+    #include <netinet/in.h>
+    #include <arpa/inet.h>
+    typedef int socket_t;
+    #define CLOSE_SOCKET(s) close(s)
+    #define INVALID_SOCK_CHECK(s) ((s) < 0)
+    typedef pthread_mutex_t mutex_t;
+    #define MUTEX_INIT(m) pthread_mutex_init(&(m), NULL)
+    #define MUTEX_LOCK(m) pthread_mutex_lock(&(m))
+    #define MUTEX_UNLOCK(m) pthread_mutex_unlock(&(m))
+#endif
 
 #define TAM_MEMORIA        4096
 #define TAM_ROM            256
@@ -67,7 +90,11 @@ typedef struct {
 } MemoriaSistema;
 
 static MemoriaSistema g_mem;
-static pthread_mutex_t g_mem_lock = PTHREAD_MUTEX_INITIALIZER;
+#ifdef _WIN32
+static mutex_t g_mem_lock;
+#else
+static mutex_t g_mem_lock = PTHREAD_MUTEX_INITIALIZER;
+#endif
 
 /* ==============================================================================
  * SUBSISTEMA FÍSICO DE BARRAMENTO E MEMÓRIA
@@ -524,7 +551,7 @@ void gerar_json_estado(char* buffer, size_t max_len) {
              alunos_json, dump_json);
 }
 
-void responder_http(int client_sock, const char* content_type, const char* body, int status_code) {
+void responder_http(socket_t client_sock, const char* content_type, const char* body, int status_code) {
     char header[512];
     snprintf(header, sizeof(header),
              "HTTP/1.1 %d OK\r\n"
@@ -535,11 +562,11 @@ void responder_http(int client_sock, const char* content_type, const char* body,
              "Access-Control-Allow-Headers: Content-Type\r\n"
              "Connection: close\r\n\r\n",
              status_code, content_type, strlen(body));
-    send(client_sock, header, strlen(header), 0);
-    send(client_sock, body, strlen(body), 0);
+    send(client_sock, header, (int)strlen(header), 0);
+    send(client_sock, body, (int)strlen(body), 0);
 }
 
-void servir_arquivo_estatico(int client_sock, const char* caminho_relativo, const char* content_type) {
+void servir_arquivo_estatico(socket_t client_sock, const char* caminho_relativo, const char* content_type) {
     char caminho_completo[512];
     snprintf(caminho_completo, sizeof(caminho_completo), "gui_web/%s", caminho_relativo);
 
@@ -568,13 +595,13 @@ void servir_arquivo_estatico(int client_sock, const char* caminho_relativo, cons
 }
 
 void* tratar_requisicao(void* arg) {
-    int client_sock = *(int*)arg;
+    socket_t client_sock = *(socket_t*)arg;
     free(arg);
 
     char buffer[4096];
-    ssize_t bytes_lidos = recv(client_sock, buffer, sizeof(buffer) - 1, 0);
+    int bytes_lidos = recv(client_sock, buffer, sizeof(buffer) - 1, 0);
     if (bytes_lidos <= 0) {
-        close(client_sock);
+        CLOSE_SOCKET(client_sock);
         return NULL;
     }
     buffer[bytes_lidos] = '\0';
@@ -584,11 +611,11 @@ void* tratar_requisicao(void* arg) {
 
     if (strcmp(metodo, "OPTIONS") == 0) {
         responder_http(client_sock, "text/plain", "", 200);
-        close(client_sock);
+        CLOSE_SOCKET(client_sock);
         return NULL;
     }
 
-    pthread_mutex_lock(&g_mem_lock);
+    MUTEX_LOCK(g_mem_lock);
 
     if (strcmp(uri, "/api/estado") == 0) {
         static char json_resp[16384];
@@ -660,12 +687,40 @@ void* tratar_requisicao(void* arg) {
         responder_http(client_sock, "text/plain", "404 Not Found", 404);
     }
 
-    pthread_mutex_unlock(&g_mem_lock);
-    close(client_sock);
+    MUTEX_UNLOCK(g_mem_lock);
+    CLOSE_SOCKET(client_sock);
     return NULL;
 }
 
+#ifdef _WIN32
+static unsigned __stdcall thread_worker_win(void* arg) {
+    tratar_requisicao(arg);
+    return 0;
+}
+static void disparar_thread(socket_t* client_sock) {
+    uintptr_t handle = _beginthreadex(NULL, 0, thread_worker_win, client_sock, 0, NULL);
+    if (handle) {
+        CloseHandle((HANDLE)handle);
+    }
+}
+#else
+static void disparar_thread(socket_t* client_sock) {
+    pthread_t tid;
+    pthread_create(&tid, NULL, tratar_requisicao, client_sock);
+    pthread_detach(tid);
+}
+#endif
+
 int main() {
+#ifdef _WIN32
+    WSADATA wsaData;
+    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
+        fprintf(stderr, "Erro ao inicializar Winsock no Windows.\n");
+        return 1;
+    }
+    MUTEX_INIT(g_mem_lock);
+#endif
+
     inicializar_sistema_memoria();
 
     // Cadastra 5 alunos iniciais (Autores do Projeto da UFMA) no HEAP
@@ -676,14 +731,14 @@ int main() {
     cadastrar_aluno_simulado("Rhua Sardinha", 60, 55, 75);
     calcular_medias_turma_simulada();
 
-    int server_sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (server_sock < 0) {
+    socket_t server_sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (INVALID_SOCK_CHECK(server_sock)) {
         perror("Erro ao criar socket");
         return 1;
     }
 
     int opt = 1;
-    setsockopt(server_sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(server_sock, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
 
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
@@ -696,14 +751,14 @@ int main() {
         server_addr.sin_port = htons(8081);
         if (bind(server_sock, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
             perror("Erro no bind da porta HTTP");
-            close(server_sock);
+            CLOSE_SOCKET(server_sock);
             return 1;
         }
     }
 
     if (listen(server_sock, 10) < 0) {
         perror("Erro no listen");
-        close(server_sock);
+        CLOSE_SOCKET(server_sock);
         return 1;
     }
 
@@ -718,18 +773,20 @@ int main() {
     while (1) {
         struct sockaddr_in client_addr;
         socklen_t client_len = sizeof(client_addr);
-        int* client_sock = malloc(sizeof(int));
+        socket_t* client_sock = malloc(sizeof(socket_t));
         *client_sock = accept(server_sock, (struct sockaddr*)&client_addr, &client_len);
-        if (*client_sock < 0) {
+        if (INVALID_SOCK_CHECK(*client_sock)) {
             free(client_sock);
             continue;
         }
 
-        pthread_t tid;
-        pthread_create(&tid, NULL, tratar_requisicao, client_sock);
-        pthread_detach(tid);
+        disparar_thread(client_sock);
     }
 
-    close(server_sock);
+    CLOSE_SOCKET(server_sock);
+#ifdef _WIN32
+    DeleteCriticalSection(&g_mem_lock);
+    WSACleanup();
+#endif
     return 0;
 }
