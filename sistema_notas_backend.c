@@ -728,7 +728,7 @@ int main() {
     cadastrar_aluno_simulado("Caio Ferreira", 70, 75, 80);
     cadastrar_aluno_simulado("Danilo Lima", 95, 100, 100);
     cadastrar_aluno_simulado("Raynara Alves", 80, 85, 90);
-    cadastrar_aluno_simulado("Rhua Sardinha", 60, 55, 75);
+    cadastrar_aluno_simulado("Rhua Sardinha", 100, 95, 75);
     calcular_medias_turma_simulada();
 
     socket_t server_sock = socket(AF_INET, SOCK_STREAM, 0);
